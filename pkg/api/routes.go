@@ -374,6 +374,24 @@ func (rh *RouteHandler) ListTags(response http.ResponseWriter, request *http.Req
 
 	tags, err := imgStore.GetImageTags(name)
 	if err != nil {
+		// the repo may not exist locally yet; if a sync registry proxies tags for it,
+		// upstream may have it. Treat as empty local set and fall through to the proxy
+		// path; if upstream also doesn't have it, the merged result stays empty and we
+		// return 404 below.
+		tags = []string{}
+	}
+
+	if isSyncOnDemandEnabled(rh.c) {
+		upstreamTags, syncErr := rh.c.SyncOnDemand.GetUpstreamTags(request.Context(), name)
+		if syncErr != nil {
+			rh.c.Log.Warn().Err(syncErr).Str("repo", name).
+				Msg("proxy tags: upstream lookup failed, serving local tags")
+		} else if len(upstreamTags) > 0 {
+			tags = mergeTags(tags, upstreamTags)
+		}
+	}
+
+	if len(tags) == 0 {
 		e := apiErr.NewError(apiErr.NAME_UNKNOWN).AddDetail(map[string]string{"name": name})
 		zcommon.WriteJSON(response, http.StatusNotFound, apiErr.NewErrorList(e))
 
@@ -2867,6 +2885,44 @@ func getBlobUploadLocation(url *url.URL, name string, digest godigest.Digest) st
 	}
 
 	return url.String()
+}
+
+// mergeTags returns the union of two tag lists, preserving uniqueness. Order is not
+// guaranteed; callers should sort.Strings the result before pagination.
+func mergeTags(a, b []string) []string {
+	if len(a) == 0 {
+		return b
+	}
+
+	if len(b) == 0 {
+		return a
+	}
+
+	seen := make(map[string]struct{}, len(a)+len(b))
+
+	out := make([]string, 0, len(a)+len(b))
+
+	for _, t := range a {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+
+		seen[t] = struct{}{}
+
+		out = append(out, t)
+	}
+
+	for _, t := range b {
+		if _, ok := seen[t]; ok {
+			continue
+		}
+
+		seen[t] = struct{}{}
+
+		out = append(out, t)
+	}
+
+	return out
 }
 
 func isSyncOnDemandEnabled(ctlr *Controller) bool {

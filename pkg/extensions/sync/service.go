@@ -294,8 +294,53 @@ func (service *BaseService) GetNextRepo(lastRepo string) (string, error) {
 	return lastRepo, nil
 }
 
+// GetUpstreamTags returns the upstream tag list for a repo when this sync service has
+// ProxyTags enabled and the repo passes the configured content filter. The tagsCache
+// is intentionally bypassed: the point of ProxyTags is freshness on every ListTags
+// request.
+func (service *BaseService) GetUpstreamTags(ctx context.Context, repo string) ([]string, error) {
+	if !service.config.ProxyTags {
+		return nil, zerr.ErrSyncProxyTagsDisabled
+	}
+
+	remoteRepo := repo
+
+	remoteURL := service.remote.GetHostName()
+
+	if len(service.config.Content) > 0 {
+		remoteRepo = service.contentManager.GetRepoSource(repo)
+		if remoteRepo == "" {
+			service.log.Debug().Str("remote", remoteURL).Str("repo", repo).
+				Msg("will not proxy tags, filtered out by content")
+
+			return nil, zerr.ErrSyncImageFilteredOut
+		}
+	}
+
+	if err := service.refreshRegistryTemporaryCredentials(); err != nil {
+		service.log.Error().Err(err).Msg("failed to refresh credentials")
+	}
+
+	service.clientLock.RLock()
+	defer service.clientLock.RUnlock()
+
+	tags, err := service.remote.GetTags(ctx, remoteRepo)
+	if err != nil {
+		service.log.Warn().Err(err).Str("remote", remoteURL).Str("repo", remoteRepo).
+			Msg("on-demand proxy tags: failed to fetch upstream tags")
+
+		return nil, err
+	}
+
+	return tags, nil
+}
+
 // SyncImage on demand.
 func (service *BaseService) SyncImage(ctx context.Context, repo, reference string) error {
+	if !service.config.OnDemand {
+		return zerr.ErrSyncOnDemandDisabled
+	}
+
 	remoteRepo := repo
 
 	remoteURL := service.remote.GetHostName()
@@ -323,6 +368,10 @@ func (service *BaseService) SyncImage(ctx context.Context, repo, reference strin
 func (service *BaseService) SyncReferrers(ctx context.Context, repo string,
 	subjectDigestStr string, referenceTypes []string,
 ) error {
+	if !service.config.OnDemand {
+		return zerr.ErrSyncOnDemandDisabled
+	}
+
 	service.clientLock.RLock()
 	defer service.clientLock.RUnlock()
 

@@ -15,3 +15,7 @@ func (onDemand *BaseOnDemand) SyncReferrers(ctx context.Context, repo string,
 ) error {
 	return nil
 }
+
+func (onDemand *BaseOnDemand) GetUpstreamTags(ctx context.Context, repo string) ([]string, error) {
+	return nil, nil //nolint:nilnil
+}

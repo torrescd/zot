@@ -868,6 +868,136 @@ func TestOnDemand(t *testing.T) {
 	})
 }
 
+func TestProxyTags(t *testing.T) {
+	Convey("Verify ProxyTags surfaces upstream tags in /tags/list", t, func() {
+		sctlr, srcBaseURL, _, srcClient := makeUpstreamServer(t, false, false)
+		scm := test.NewControllerManager(sctlr)
+		scm.StartAndWait(sctlr.Config.HTTP.Port)
+
+		defer scm.StopServer()
+
+		// Sanity: upstream really has the test image populated.
+		var srcTagsList TagsList
+
+		resp, err := srcClient.R().Get(srcBaseURL + "/v2/" + testImage + "/tags/list")
+		So(err, ShouldBeNil)
+		So(resp.StatusCode(), ShouldEqual, http.StatusOK)
+
+		err = json.Unmarshal(resp.Body(), &srcTagsList)
+		So(err, ShouldBeNil)
+		So(srcTagsList.Tags, ShouldContain, testImageTag)
+
+		var tlsVerify bool
+
+		regex := ".*"
+
+		baseRegistryConfig := syncconf.RegistryConfig{
+			Content: []syncconf.Content{
+				{
+					Prefix: testImage,
+					Tags:   &syncconf.Tags{Regex: &regex},
+				},
+			},
+			URLs:       []string{srcBaseURL},
+			TLSVerify:  &tlsVerify,
+			OnDemand:   true,
+			MaxRetries: &maxRetries,
+		}
+
+		Convey("With ProxyTags=true, /tags/list returns upstream tags before any pull", func() {
+			cfg := baseRegistryConfig
+			cfg.ProxyTags = true
+
+			defaultVal := true
+			syncConfig := &syncconf.Config{
+				Enable:     &defaultVal,
+				Registries: []syncconf.RegistryConfig{cfg},
+			}
+
+			dctlr, destBaseURL, _, destClient := makeDownstreamServer(t, false, syncConfig)
+
+			dcm := test.NewControllerManager(dctlr)
+			dcm.StartAndWait(dctlr.Config.HTTP.Port)
+
+			defer dcm.StopServer()
+
+			// No prior pull on downstream — local tags are empty.
+			// With ProxyTags on, the handler must consult upstream and return its tags.
+			resp, err := destClient.R().Get(destBaseURL + "/v2/" + testImage + "/tags/list")
+			So(err, ShouldBeNil)
+			So(resp.StatusCode(), ShouldEqual, http.StatusOK)
+
+			var destTagsList TagsList
+
+			err = json.Unmarshal(resp.Body(), &destTagsList)
+			So(err, ShouldBeNil)
+			So(destTagsList.Tags, ShouldContain, testImageTag)
+		})
+
+		Convey("With ProxyTags=true and OnDemand=false (no PollInterval), tag proxy still works", func() {
+			// This case ensures ProxyTags is decoupled from OnDemand: a registry that
+			// only opts in to tag proxying (not full on-demand image syncing) should
+			// still be registered and consulted by ListTags.
+			cfg := baseRegistryConfig
+			cfg.OnDemand = false
+			cfg.PollInterval = 0
+			cfg.ProxyTags = true
+
+			defaultVal := true
+			syncConfig := &syncconf.Config{
+				Enable:     &defaultVal,
+				Registries: []syncconf.RegistryConfig{cfg},
+			}
+
+			dctlr, destBaseURL, _, destClient := makeDownstreamServer(t, false, syncConfig)
+
+			dcm := test.NewControllerManager(dctlr)
+			dcm.StartAndWait(dctlr.Config.HTTP.Port)
+
+			defer dcm.StopServer()
+
+			resp, err := destClient.R().Get(destBaseURL + "/v2/" + testImage + "/tags/list")
+			So(err, ShouldBeNil)
+			So(resp.StatusCode(), ShouldEqual, http.StatusOK)
+
+			var destTagsList TagsList
+
+			err = json.Unmarshal(resp.Body(), &destTagsList)
+			So(err, ShouldBeNil)
+			So(destTagsList.Tags, ShouldContain, testImageTag)
+
+			// Manifest fetch must NOT auto-sync from upstream when OnDemand is off:
+			// the proxy-tags-only registry advertises the tag but doesn't pull it.
+			resp, err = destClient.R().Get(destBaseURL + "/v2/" + testImage + "/manifests/" + testImageTag)
+			So(err, ShouldBeNil)
+			So(resp.StatusCode(), ShouldEqual, http.StatusNotFound)
+		})
+
+		Convey("With ProxyTags=false, /tags/list returns 404 when local has no tags", func() {
+			cfg := baseRegistryConfig
+			cfg.ProxyTags = false
+
+			defaultVal := true
+			syncConfig := &syncconf.Config{
+				Enable:     &defaultVal,
+				Registries: []syncconf.RegistryConfig{cfg},
+			}
+
+			dctlr, destBaseURL, _, destClient := makeDownstreamServer(t, false, syncConfig)
+
+			dcm := test.NewControllerManager(dctlr)
+			dcm.StartAndWait(dctlr.Config.HTTP.Port)
+
+			defer dcm.StopServer()
+
+			// Without ProxyTags, the handler reads only local state, which is empty.
+			resp, err := destClient.R().Get(destBaseURL + "/v2/" + testImage + "/tags/list")
+			So(err, ShouldBeNil)
+			So(resp.StatusCode(), ShouldEqual, http.StatusNotFound)
+		})
+	})
+}
+
 func TestOnDemandWithScaleOutCluster(t *testing.T) {
 	Convey("Given 2 downstream zots and one upstream, test that the cluster can sync images", t, func() {
 		sctlr, srcBaseURL, _, srcClient := makeUpstreamServer(t, false, false)

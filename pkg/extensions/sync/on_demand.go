@@ -71,6 +71,42 @@ func (onDemand *BaseOnDemand) SyncImage(ctx context.Context, repo, reference str
 	return err
 }
 
+// GetUpstreamTags asks each registered sync service for upstream tags and returns
+// the first non-empty result. Services that don't proxy tags for this repo (filter
+// or proxy disabled) are skipped. A non-nil error is returned only when at least one
+// service was willing to proxy but failed to reach upstream — callers can then choose
+// to fall back to local tags.
+func (onDemand *BaseOnDemand) GetUpstreamTags(ctx context.Context, repo string) ([]string, error) {
+	var lastErr error
+
+	for serviceID, service := range onDemand.services {
+		timeout := service.GetSyncTimeout()
+
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		tags, err := service.GetUpstreamTags(callCtx, repo)
+
+		cancel()
+
+		if err != nil {
+			if errors.Is(err, zerr.ErrSyncImageFilteredOut) ||
+				errors.Is(err, zerr.ErrSyncProxyTagsDisabled) {
+				continue
+			}
+
+			onDemand.log.Warn().Err(err).Str("repo", repo).Int("serviceID", serviceID).
+				Msg("proxy tags: service failed, will try next or fall back to local")
+
+			lastErr = err
+
+			continue
+		}
+
+		return tags, nil
+	}
+
+	return nil, lastErr
+}
+
 func (onDemand *BaseOnDemand) SyncReferrers(ctx context.Context, repo string,
 	subjectDigestStr string, referenceTypes []string,
 ) error {
@@ -130,6 +166,7 @@ func (onDemand *BaseOnDemand) syncReferrers(ctx context.Context, repo, subjectDi
 			if errors.Is(err, zerr.ErrManifestNotFound) ||
 				errors.Is(err, zerr.ErrSyncImageFilteredOut) ||
 				errors.Is(err, zerr.ErrSyncImageNotSigned) ||
+				errors.Is(err, zerr.ErrSyncOnDemandDisabled) ||
 				errors.Is(err, zerr.ErrRepoNotFound) ||
 				// some public registries may return 401 for not found.
 				errors.Is(err, zerr.ErrUnauthorizedAccess) {
@@ -208,6 +245,7 @@ func (onDemand *BaseOnDemand) syncImage(ctx context.Context, repo, reference str
 			if errors.Is(err, zerr.ErrManifestNotFound) ||
 				errors.Is(err, zerr.ErrSyncImageFilteredOut) ||
 				errors.Is(err, zerr.ErrSyncImageNotSigned) ||
+				errors.Is(err, zerr.ErrSyncOnDemandDisabled) ||
 				errors.Is(err, zerr.ErrRepoNotFound) ||
 				// some public registries may return 401 for not found.
 				errors.Is(err, zerr.ErrUnauthorizedAccess) {

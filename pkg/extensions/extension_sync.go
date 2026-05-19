@@ -47,8 +47,9 @@ func EnableSyncExtension(config *config.Config, metaDB mTypes.MetaDB,
 
 			isPeriodical := len(registryConfig.Content) != 0 && registryConfig.PollInterval != 0
 			isOnDemand := registryConfig.OnDemand
+			isProxyTags := registryConfig.ProxyTags
 
-			if !(isPeriodical || isOnDemand) {
+			if !(isPeriodical || isOnDemand || isProxyTags) {
 				continue
 			}
 
@@ -72,8 +73,12 @@ func EnableSyncExtension(config *config.Config, metaDB mTypes.MetaDB,
 				sch.SubmitGenerator(gen, interval, scheduler.MediumPriority)
 			}
 
-			if isOnDemand {
-				// onDemand services used in routes.go
+			if isOnDemand || isProxyTags {
+				// services used by ListTags (proxy-tags) and the manifest handler (on-demand)
+				// share the same registry. Each service self-gates by config: SyncImage
+				// returns ErrSyncOnDemandDisabled if !OnDemand, GetUpstreamTags returns
+				// ErrSyncProxyTagsDisabled if !ProxyTags. The on-demand iteration treats
+				// both as "service does not handle this request" and continues.
 				onDemand.Add(service)
 			}
 		}

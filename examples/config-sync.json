@@ -88,6 +88,7 @@
 						}
 					],
 					"onDemand": true,
+					"proxyTags": true,
 					"tlsVerify": true,
 					"maxRetries": 5,
 					"retryDelay": "1m"

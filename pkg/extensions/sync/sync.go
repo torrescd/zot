@@ -29,6 +29,10 @@ type Service interface {
 	SyncImage(ctx context.Context, repo, reference string) error // used by sync on demand
 	// Sync referrers for an image (repo:subjectDigestStr) into ImageStore.
 	SyncReferrers(ctx context.Context, repo string, subjectDigestStr string, referenceTypes []string) error
+	// GetUpstreamTags returns the upstream tag list for a repo when ProxyTags is enabled.
+	// Returns ErrSyncImageFilteredOut if the repo is filtered out by content,
+	// or zerr.ErrSyncProxyTagsDisabled if proxy-tags is disabled for this registry.
+	GetUpstreamTags(ctx context.Context, repo string) ([]string, error) // used by ListTags
 	// Remove all internal catalog entries.
 	ResetCatalog() // used by scheduler to empty out the catalog after a sync periodically roundtrip finishes
 	/* Returns if service has retry option set.
